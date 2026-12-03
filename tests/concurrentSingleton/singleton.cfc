@@ -1,11 +1,14 @@
 component {
 
-    // Hold the first construction before DI/1 can cache the instance.
-    if ( structKeyExists( request, "singletonRace" ) &&
-         request.singletonRace.constructions.incrementAndGet() == 1 ) {
-        request.singletonRace.constructing.countDown();
-        if ( !request.singletonRace.release.await( javaCast( "long", 15 ), request.singletonRace.seconds ) ) {
-            throw "Timed out waiting to release singleton construction";
+    if ( structKeyExists( request, "singletonRace" ) ) {
+        lock name=request.singletonRace.stateLock type="exclusive" timeout="5" {
+            request.singletonRace.constructions++;
+            variables.firstConstruction = request.singletonRace.constructions == 1;
+        }
+        if ( variables.firstConstruction ) {
+            lock name=request.singletonRace.releaseLock type="exclusive" timeout="15" {
+                // Wait here before DI/1 can cache the first instance.
+            }
         }
     }
 

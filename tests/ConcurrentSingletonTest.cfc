@@ -23,37 +23,34 @@ component extends="mxunit.framework.TestCase" {
         var second = "iocSecond" & replace( createUUID(), "-", "", "all" );
         var race = {
             factory = factory,
-            constructions = createObject( "java", "java.util.concurrent.atomic.AtomicInteger" ).init( 0 ),
-            constructing = newLatch(),
-            release = newLatch(),
-            lookingUp = newLatch(),
-            finished = newLatch(),
-            seconds = createObject( "java", "java.util.concurrent.TimeUnit" ).SECONDS
+            constructions = 0,
+            lookingUp = false,
+            stateLock = first & "State",
+            releaseLock = first & "Release"
         };
         request.singletonRace = race;
         try {
-            thread name=first beanName=firstName {
-                thread.bean = request.singletonRace.factory.getBean( attributes.beanName );
-            }
             try {
-                assertTrue( race.constructing.await( javaCast( "long", 5 ), race.seconds ),
-                            "The first lookup never entered singleton construction" );
-                thread name=second beanName=secondName {
-                    request.singletonRace.lookingUp.countDown();
-                    try {
+                lock name=race.releaseLock type="exclusive" timeout="15" {
+                    thread name=first beanName=firstName {
                         thread.bean = request.singletonRace.factory.getBean( attributes.beanName );
-                    } finally {
-                        request.singletonRace.finished.countDown();
                     }
+                    assertTrue( waitForRaceState( race, "constructions" ),
+                                "The first lookup never entered singleton construction" );
+                    thread name=second beanName=secondName {
+                        lock name=request.singletonRace.stateLock type="exclusive" timeout="5" {
+                            request.singletonRace.lookingUp = true;
+                        }
+                        thread.bean = request.singletonRace.factory.getBean( attributes.beanName );
+                    }
+                    assertTrue( waitForRaceState( race, "lookingUp" ), "The second lookup never started" );
+                    // The second lookup can finish while the first construction is paused only without the fix.
+                    thread action="join" name=second timeout=2000;
                 }
-                assertTrue( race.lookingUp.await( javaCast( "long", 5 ), race.seconds ),
-                            "The second lookup never started" );
-                // On the old factory the second lookup completes, then the first
-                // overwrites its cache entry. With the lock it waits for release.
-                race.finished.await( javaCast( "long", 2 ), race.seconds );
             } finally {
-                race.release.countDown();
-                thread action="join" name=first timeout=10000;
+                if ( structKeyExists( cfthread, first ) ) {
+                    thread action="join" name=first timeout=10000;
+                }
                 if ( structKeyExists( cfthread, second ) ) {
                     thread action="join" name=second timeout=10000;
                 }
@@ -77,14 +74,21 @@ component extends="mxunit.framework.TestCase" {
             assertSame( dependency, secondBean.dependency );
             assertSame( firstBean, secondBean, "The lookups returned different singleton instances" );
             assertSame( firstBean, cachedBean, "The cached singleton differs from the first lookup" );
-            assertEquals( 1, race.constructions.get() );
+            assertEquals( 1, race.constructions );
         } finally {
             structDelete( request, "singletonRace" );
         }
     }
 
-    private any function newLatch() {
-        return createObject( "java", "java.util.concurrent.CountDownLatch" ).init( 1 );
+    private boolean function waitForRaceState( struct race, string key ) {
+        var deadline = getTickCount() + 5000;
+        while ( getTickCount() < deadline ) {
+            lock name=race.stateLock type="readonly" timeout="5" {
+                if ( race[ key ] ) return true;
+            }
+            sleep( 10 );
+        }
+        return false;
     }
 
 }
